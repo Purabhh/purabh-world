@@ -263,9 +263,30 @@ export function buildAzonix(ctx) {
   beacon.position.set(0, 0.62, 0.2); housing.add(beacon);
   housing.position.set(0, top + 4.0, 1.1); housing.rotation.x = 0.35; lamp.add(housing);
 
-  const spot = new THREE.SpotLight(0xfff0d8, 7, 30, Math.PI / 5, 0.5, 1.4);
-  spot.position.set(0, 0, 0.4); spot.target.position.set(0, -3, 9);
-  housing.add(spot); housing.add(spot.target);
+  // Fake light beam instead of a real SpotLight. A real light is evaluated by
+  // every lit pixel in the whole world (same reason the lanterns have none), so
+  // this is an additive cone that fades out along its length and pans with the
+  // housing. Tip at the lens, opening toward where the spotlight used to aim.
+  const BEAM_LEN = 9, BEAM_R = 2.1;
+  const beamGeo = new THREE.ConeGeometry(BEAM_R, BEAM_LEN, 20, 1, true).translate(0, -BEAM_LEN / 2, 0);
+  const fade = document.createElement('canvas');
+  fade.width = 1; fade.height = 64;
+  const fg = fade.getContext('2d');
+  const grd = fg.createLinearGradient(0, 0, 0, 64);           // canvas top = v 1 = cone tip
+  grd.addColorStop(0, 'rgb(255,240,214)');
+  grd.addColorStop(0.35, 'rgb(120,108,90)');
+  grd.addColorStop(1, 'rgb(0,0,0)');
+  fg.fillStyle = grd; fg.fillRect(0, 0, 1, 64);
+  const fadeTex = new THREE.CanvasTexture(fade);
+  fadeTex.colorSpace = THREE.SRGBColorSpace;
+  const beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({
+    map: fadeTex, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending,
+    depthWrite: false, side: THREE.DoubleSide, fog: true,
+  }));
+  beam.castShadow = false; beam.receiveShadow = false;
+  beam.position.set(0, 0, 0.9);
+  beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, -3, 9).normalize());
+  housing.add(beam);
   g.add(lamp);
 
   // Slow surveillance pan + pulsing red beacon.

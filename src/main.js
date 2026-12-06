@@ -16,6 +16,7 @@ import { buildLanterns } from './world/lanterns.js';
 import { buildAtmosphere } from './world/atmosphere.js';
 import { buildFallingLeaves } from './world/foliage.js';
 import { buildPet } from './world/pet.js';
+import { batchTrees } from './world/treeBatch.js';
 import { buildLandmarks } from './landmarks/index.js';
 import { buildProjectsDistrict } from './projects/projectsDistrict.js';
 import { createHUD } from './ui/hud.js';
@@ -282,13 +283,17 @@ touch.onInteract(triggerInteract);
 window.PW = { engine, player, ctx, THREE, interaction, panel, hud, pet, cinematic, tour, touch, landing, nudge };
 
 // --- go ---------------------------------------------------------------------
-// Merge everything that never moves into a few big meshes (see core/bake.js).
+// Merge every tree into a few swaying meshes (world/treeBatch.js), then everything
+// that never moves into a few big meshes (see core/bake.js).
+batchTrees(engine.scene);
 bakeStatic(engine.scene);
+// Compile every shader behind the loading screen so the first frames don't stall.
+await engine.compile();
 engine.start();
 document.getElementById('loading')?.remove();
 
 // Projects district loads asynchronously (live GitHub fetch); the rest of the
-// world is already interactive while it populates. Bake it in once it lands.
+// world is already interactive while it populates. Batch + bake it once it lands.
 buildProjectsDistrict(ctx)
-  .then(() => { bakeStatic(engine.scene); engine.invalidateShadows(); })
+  .then(() => { batchTrees(engine.scene); bakeStatic(engine.scene); engine.invalidateShadows(); return engine.compile(); })
   .catch((err) => console.warn('[projects] failed to build:', err));

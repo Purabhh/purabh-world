@@ -5,10 +5,11 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { palette } from './constants.js';
 import { createShadowCache } from './shadowCache.js';
-import { createGradePass } from './grade.js';
+import { createFinalPass } from './grade.js';
+import { budget, device } from './budget.js';
+import { createPerfOverlay } from './perfOverlay.js';
 
 // A clear blue-white vertical sky gradient, baked once into a canvas texture.
 function makeSkyTexture() {
@@ -27,29 +28,39 @@ function makeSkyTexture() {
 }
 
 export function createEngine(mount) {
-  // Perf budget (Sep 2026 pass, measured on an Intel Iris Xe at 1280x720):
-  //   - DPR is capped at 1.5 everywhere. Retina at 2x renders ~1.8x the pixels
-  //     of 1.5x for no visible gain on flat-shaded voxels.
+  // Perf (Dec 2026 pass): see core/budget.js for the numbers we hold to.
+  //   - Resolution adapts while running: the pixel ratio starts at the budget's
+  //     start value and steps between [min, max] to hold ~60 fps (governor below).
+  //   - The composer's buffers have no MSAA, so the canvas has none either; the
+  //     final pass (grade.js) does FXAA instead.
   //   - Shadow map is 1024 with plain PCF; PCFSoft at 2048 was ~4x the shadow cost.
-  //   - `?quality=low` (or a slow first few seconds) turns shadows + bloom off.
-  const DPR_CAP = 1.5;
+  //   - `?quality=low` (or a frame rate that stays bad at the lowest resolution)
+  //     turns shadows + bloom off. `?quality=high` pins the max pixel ratio.
+  //   - `?pr=1.25` pins a pixel ratio, `?perf` shows the live stats overlay.
   const SHADOW = 1024;
   const params = new URLSearchParams(location.search);
   const forcedQuality = params.get('quality'); // 'low' | 'high' | null (auto)
+  const forcedPr = parseFloat(params.get('pr'));
+  const [PR_MIN, PR_START, PR_CAP] = budget.pixelRatio;
+  const PR_MAX = Math.max(PR_MIN, Math.min(window.devicePixelRatio || 1, PR_CAP));
+  let pixelRatio = forcedPr > 0 ? forcedPr : forcedQuality === 'high' ? PR_MAX : Math.min(PR_START, PR_MAX);
 
   // powerPreference matters: without it, some browsers (Opera, Firefox, and
   // Chrome under battery saver) default a multi-GPU laptop to its weak
   // integrated chip instead of the discrete one, even on the same hardware
   // where another browser picks the fast GPU automatically. Asking explicitly
   // fixes the "runs fine in Chrome, chugs in Opera" gap.
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, DPR_CAP));
+  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(pixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping; // cinematic highlight rolloff (applied by OutputPass)
-  renderer.toneMappingExposure = 1.12;
+  // Tone mapping happens once, in the final pass (exposure 1.12 there). Every
+  // scene draw goes into the composer's buffers, never straight to the screen.
+  renderer.toneMapping = THREE.NoToneMapping;
+  // Count draw calls across every pass of a frame, not just the last one.
+  renderer.info.autoReset = false;
   mount.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -85,20 +96,27 @@ export function createEngine(mount) {
   // Static casters are cached; only moving ones redraw into the map each frame.
   const shadows = createShadowCache(renderer, scene, camera, sun);
 
-  // --- post-processing: bloom so emissive things (trophy, blockchain, the Skills
-  // constellation, lanterns, fireflies, gold LeaseLink) actually glow, then an
-  // OutputPass that applies the ACES tone map + sRGB at the end. ---
+  // --- post-processing: scene -> bloom (emissive things glow: trophy, lanterns,
+  // fireflies, the Skills constellation) -> one final pass that does FXAA, the
+  // ACES tone map + sRGB, and the painted color grade (see grade.js). ---
   const composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
   // strength, radius, threshold — threshold keeps the bloom on bright/emissive bits.
   const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.85, 0.5, 0.6);
   composer.addPass(bloom);
-  composer.addPass(new OutputPass());
-  // Painted look: purple shadows, warm highlights (see grade.js). Follows day/dusk.
-  const grade = createGradePass();
+  // Painted look: purple shadows, warm highlights. Follows day/dusk via setMix.
+  const grade = createFinalPass({ exposure: 1.12 });
   composer.addPass(grade);
-  composer.setPixelRatio(Math.min(window.devicePixelRatio, DPR_CAP));
+  composer.setPixelRatio(pixelRatio);
   composer.setSize(window.innerWidth, window.innerHeight);
+
+  function setPixelRatio(pr) {
+    pixelRatio = Math.round(pr * 100) / 100;
+    renderer.setPixelRatio(pixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    composer.setPixelRatio(pixelRatio);
+    composer.setSize(window.innerWidth, window.innerHeight);
+  }
 
   const updates = [];
   function onUpdate(fn) { updates.push(fn); return fn; }
@@ -128,22 +146,70 @@ export function createEngine(mount) {
 
   if (forcedQuality === 'low' || softwareRenderer) setLowQuality();
 
-  // Auto mode: sample the first ~3s of real play. If the average frame is slower
-  // than ~28fps, drop to low quality for the rest of the session. Hidden tabs
-  // and the first (shader-compile) frames are skipped so we don't misjudge.
-  const AUTO = forcedQuality !== 'high' && forcedQuality !== 'low' && !softwareRenderer;
-  let sampleT = 0, sampleN = 0, warm = 0, decided = !AUTO;
-  function sampleFrame(dt) {
-    if (decided) return;
-    if (warm < 30) { warm++; return; }           // skip shader-compile hitching
-    if (dt >= 0.05) return;                        // clamped frame = tab was hidden/stalled
-    sampleT += dt; sampleN++;
-    if (sampleT >= 3) {
-      decided = true;
-      const fps = sampleN / sampleT;
-      if (fps < 28) setLowQuality();
-      else console.info(`[PW] auto quality: high (${fps.toFixed(0)} fps)`);
+  // --- frame stats: the last 120 frame times, for the governor and ?perf ------
+  const FRAMES = 120;
+  const frameMs = new Float32Array(FRAMES);
+  let frameIdx = 0, frameCount = 0;
+  function recordFrame(rawDt) {
+    frameMs[frameIdx] = rawDt * 1000;
+    frameIdx = (frameIdx + 1) % FRAMES;
+    frameCount = Math.min(frameCount + 1, FRAMES);
+  }
+  function stats() {
+    const a = Array.from(frameMs.subarray(0, frameCount)).sort((x, y) => x - y);
+    const pick = (q) => (a.length ? a[Math.min(a.length - 1, Math.floor(a.length * q))] : 0);
+    const p50 = pick(0.5);
+    return {
+      device, fps: p50 ? 1000 / p50 : 0, p50, p95: pick(0.95),
+      calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
+      programs: renderer.info.programs.length, pixelRatio, lowQuality,
+      bloom: bloom.enabled, budget,
+    };
+  }
+
+  // --- adaptive resolution ----------------------------------------------------
+  // Every ~1s window: if the average frame is slow, lower the pixel ratio; after
+  // a few smooth windows, raise it again. Two safety rules:
+  //   - If a drop didn't make frames faster, resolution isn't the bottleneck
+  //     (CPU-bound, or a phone in low-power mode capping at 30 fps): undo it and
+  //     stop dropping, so the world doesn't go blurry for nothing.
+  //   - If a raise made things slow again, that level becomes the ceiling.
+  // Only when it's still bad at the lowest resolution do shadows + bloom go.
+  const AUTO = !(forcedPr > 0) && forcedQuality !== 'high';
+  const SLOW = budget.frameMs * 1.2, SMOOTH = budget.frameMs * 1.05;
+  const gov = { warm: 0, t: 0, n: 0, smooth: 0, bad: 0, ceiling: PR_MAX, lastAvg: 0, lastAction: null, stuck: false };
+  function govern(rawDt) {
+    if (!AUTO) return;
+    if (gov.warm < 30) { gov.warm++; return; }   // skip shader-compile hitching
+    if (rawDt >= 0.1) return;                    // tab was hidden / stalled
+    gov.t += rawDt; gov.n++;
+    if (gov.t < 1) return;
+    const avg = (gov.t / gov.n) * 1000;
+    gov.t = 0; gov.n = 0;
+    const action = gov.lastAction; gov.lastAction = null;
+    if (action && action.kind === 'drop' && avg > gov.lastAvg * 0.92) {
+      setPixelRatio(action.from); gov.stuck = true;                 // drop didn't help: undo
+    } else if (action && action.kind === 'raise' && avg > SLOW) {
+      setPixelRatio(action.from); gov.ceiling = action.from;        // raise hurt: cap here
+    } else if (avg > SLOW) {
+      gov.smooth = 0;
+      if (!gov.stuck && pixelRatio > PR_MIN + 0.01) {
+        const from = pixelRatio;
+        setPixelRatio(Math.max(PR_MIN, pixelRatio - (avg > 30 ? 0.2 : 0.1)));
+        gov.lastAction = { kind: 'drop', from };
+      } else if (avg > budget.frameP95Ms * 1.1 && ++gov.bad >= 2) {
+        setLowQuality();
+      }
+    } else if (avg < SMOOTH) {
+      gov.bad = 0;
+      if (++gov.smooth >= 3 && pixelRatio < gov.ceiling - 0.01) {
+        const from = pixelRatio;
+        setPixelRatio(Math.min(gov.ceiling, pixelRatio + 0.1));
+        gov.lastAction = { kind: 'raise', from };
+        gov.smooth = 0;
+      }
     }
+    gov.lastAvg = avg;
   }
 
   const clock = new THREE.Clock();
@@ -156,21 +222,36 @@ export function createEngine(mount) {
     const t = clock.elapsedTime;
     for (const fn of updates) fn(dt, t);
     renderFrame();
-    sampleFrame(rawDt);
+    recordFrame(rawDt);
+    govern(rawDt);
   }
   function renderFrame() {
+    renderer.info.reset();
+    // Bloom at strength 0 (daytime) still costs a full blur chain; skip it.
+    bloom.enabled = !lowQuality && bloom.strength > 0.01;
     shadows.update();
-    if (lowQuality) renderer.render(scene, camera); else composer.render();
+    composer.render();
   }
   function start() { if (running) return; running = true; clock.start(); loop(); }
   function stop() { running = false; }
 
+  // Compile every material's shader up front (behind the loading screen) so the
+  // first frames don't stall. Programs are keyed by render target, so compile
+  // against the composer's buffer: that is where the scene is actually drawn.
+  async function compile() {
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(composer.readBuffer);
+    try { await renderer.compileAsync(scene, camera); } catch (e) { console.warn('[PW] precompile skipped:', e); }
+    renderer.setRenderTarget(prev);
+  }
+
+  if (params.has('perf')) createPerfOverlay(stats);
+
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    composer.setSize(window.innerWidth, window.innerHeight);
+    setPixelRatio(pixelRatio);
   });
 
-  return { THREE, scene, camera, renderer, composer, bloom, grade, onUpdate, start, stop, clock, sun, hemi, envMap, setLowQuality, renderFrame, invalidateShadows: shadows.invalidate, get lowQuality() { return lowQuality; } };
+  return { THREE, scene, camera, renderer, composer, bloom, grade, onUpdate, start, stop, clock, sun, hemi, envMap, setLowQuality, renderFrame, compile, stats, setPixelRatio, invalidateShadows: shadows.invalidate, get lowQuality() { return lowQuality; } };
 }

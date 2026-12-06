@@ -10,7 +10,8 @@
 // the async Projects district still catch the wind. Built BEFORE the player so
 // ctx.spawnDust exists when the player starts kicking up dust.
 import * as THREE from 'three';
-import { swayables } from '../voxel/voxel.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { updateTreeSway } from './treeBatch.js';
 
 // A soft round sprite used by both the motes and the dust puffs.
 function makeSoftDot() {
@@ -102,7 +103,7 @@ function makeMoonDisc() {
 
 export function buildAtmosphere(ctx) {
   const { scene, camera, voxel, palette, layout, onUpdate, sun, hemi } = ctx;
-  const { box, group } = voxel;
+  const { box } = voxel;
   const half = layout.groundSize / 2;
   const add = (m) => { if (m) scene.add(m); };
   const dot = makeSoftDot();
@@ -122,11 +123,15 @@ export function buildAtmosphere(ctx) {
   const cloudSpan = half + 46;
   const clouds = [];
   for (let i = 0; i < 9; i++) {
-    const g = group([
+    const puffs = [
       box({ size: [10 + rng() * 6, 2.4, 6 + rng() * 4], color: palette.cloud, pos: [0, 0, 0], shadow: false, roughness: 1 }),
       box({ size: [6 + rng() * 4, 2.2, 4 + rng() * 3], color: palette.cloud, pos: [-3 - rng() * 2, 0.6, 1], shadow: false, roughness: 1 }),
       box({ size: [5 + rng() * 3, 2.0, 4 + rng() * 2], color: palette.cloud, pos: [3 + rng() * 2, 0.4, -1], shadow: false, roughness: 1 }),
-    ]);
+    ];
+    // One mesh per cloud (3 boxes merged): 9 draw calls instead of 27.
+    const geo = mergeGeometries(puffs.map((m) => { m.updateMatrix(); return m.geometry.clone().applyMatrix4(m.matrix); }));
+    const g = new THREE.Mesh(geo, puffs[0].material);
+    g.castShadow = false; g.receiveShadow = false;
     g.position.set((rng() * 2 - 1) * cloudSpan, 40 + rng() * 22, (rng() * 2 - 1) * cloudSpan);
     g.userData.dynamic = true; // drifts; keep it out of the static bake
     add(g);
@@ -179,16 +184,11 @@ export function buildAtmosphere(ctx) {
   });
 
   // ===========================================================================
-  // 3) TREE SWAY — every tree (tagged via swayables) leans on one gentle breeze.
+  // 3) TREE SWAY — every tree leans on one gentle breeze. The lean is done in
+  //    the vertex shader of the batched tree meshes (world/treeBatch.js); this
+  //    just advances its clock.
   // ===========================================================================
-  onUpdate((dt, t) => {
-    // a slow, small lean (trees pivot at their base).
-    for (const tr of swayables) {
-      const ph = tr.position.x * 0.5 + tr.position.z * 0.5;
-      tr.rotation.z = Math.sin(t * 1.05 + ph) * 0.05;
-      tr.rotation.x = Math.cos(t * 0.9 + ph) * 0.03;
-    }
-  });
+  onUpdate((dt, t) => updateTreeSway(t));
 
   // ===========================================================================
   // 4) DUST PUFFS — a small pool of billboarded soft sprites. ctx.spawnDust()

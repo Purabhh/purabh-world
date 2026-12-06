@@ -111,15 +111,23 @@ export function buildFallingLeaves(ctx, trees, low) {
 
   function respawn(i, anywhere) {
     const tr = trees[(Math.random() * trees.length) | 0];
-    const leaves = tr && tr.children.find((c) => c.userData.canopy);
-    if (!leaves) { pos[i * 3 + 1] = -10; return; }
-    if (!leaves.geometry.boundingSphere) leaves.geometry.computeBoundingSphere();
-    _s.copy(leaves.geometry.boundingSphere).applyMatrix4(leaves.matrixWorld);
+    // Batched trees (world/treeBatch.js) keep their canopy sphere + color in userData.
+    let leafColor;
+    if (tr && tr.userData.canopySphere) {
+      _s.copy(tr.userData.canopySphere);
+      leafColor = tr.userData.leafColor;
+    } else {
+      const leaves = tr && tr.children.find((c) => c.userData.canopy);
+      if (!leaves) { pos[i * 3 + 1] = -10; return; }
+      if (!leaves.geometry.boundingSphere) leaves.geometry.computeBoundingSphere();
+      _s.copy(leaves.geometry.boundingSphere).applyMatrix4(leaves.matrixWorld);
+      leafColor = leaves.material.color;
+    }
     const a = Math.random() * Math.PI * 2, r = Math.random() * _s.radius * 0.8;
     pos[i * 3] = _s.center.x + Math.cos(a) * r;
     pos[i * 3 + 2] = _s.center.z + Math.sin(a) * r;
     pos[i * 3 + 1] = anywhere ? Math.random() * _s.center.y : _s.center.y - Math.random() * 1.2;
-    _c.copy(leaves.material.color).multiplyScalar(0.9 + Math.random() * 0.2);
+    _c.copy(leafColor).multiplyScalar(0.9 + Math.random() * 0.2);
     col[i * 3] = _c.r; col[i * 3 + 1] = _c.g; col[i * 3 + 2] = _c.b;
     geo.attributes.color.needsUpdate = true;
     speed[i] = 0.4 + Math.random() * 0.4;
