@@ -207,10 +207,14 @@ export function createPanel() {
   });
 
   // Click (or tap) anywhere outside the card dismisses it, so you don't have to
-  // hunt for the × button. The card opens via the E key, so there's no opening
-  // click that could immediately re-close it.
+  // hunt for the × button. Taps on the on-screen touch controls don't count: the
+  // phone Open button opens the card on the same pointerdown that would bubble
+  // here, so counting it would close the card the instant it opened. (That
+  // button closes an open card itself.)
   window.addEventListener('pointerdown', (e) => {
-    if (open && !root.contains(e.target)) hide();
+    if (!open || root.contains(e.target)) return;
+    if (e.target instanceof Element && e.target.closest('.pw-touch')) return;
+    hide();
   });
 
   return { show, hide, isOpen, setAnchor, onClose, el: root };

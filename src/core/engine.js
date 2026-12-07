@@ -177,15 +177,19 @@ export function createEngine(mount) {
   // Only when it's still bad at the lowest resolution do shadows + bloom go.
   const AUTO = !(forcedPr > 0) && forcedQuality !== 'high';
   const SLOW = budget.frameMs * 1.2, SMOOTH = budget.frameMs * 1.05;
-  const gov = { warm: 0, t: 0, n: 0, smooth: 0, bad: 0, ceiling: PR_MAX, lastAvg: 0, lastAction: null, stuck: false };
+  // Each window is judged by its MEDIAN frame, not the average: a few one-off
+  // stalls (a shader compiling, a GLB landing, a card opening) must not read as
+  // "this device is slow" and drop the resolution or the shadows for good.
+  const gov = { warm: 0, t: 0, win: [], smooth: 0, bad: 0, ceiling: PR_MAX, lastAvg: 0, lastAction: null, stuck: false };
   function govern(rawDt) {
     if (!AUTO) return;
     if (gov.warm < 30) { gov.warm++; return; }   // skip shader-compile hitching
     if (rawDt >= 0.1) return;                    // tab was hidden / stalled
-    gov.t += rawDt; gov.n++;
+    gov.t += rawDt; gov.win.push(rawDt);
     if (gov.t < 1) return;
-    const avg = (gov.t / gov.n) * 1000;
-    gov.t = 0; gov.n = 0;
+    gov.win.sort((a, b) => a - b);
+    const avg = gov.win[gov.win.length >> 1] * 1000;
+    gov.t = 0; gov.win.length = 0;
     const action = gov.lastAction; gov.lastAction = null;
     if (action && action.kind === 'drop' && avg > gov.lastAvg * 0.92) {
       setPixelRatio(action.from); gov.stuck = true;                 // drop didn't help: undo
@@ -193,11 +197,12 @@ export function createEngine(mount) {
       setPixelRatio(action.from); gov.ceiling = action.from;        // raise hurt: cap here
     } else if (avg > SLOW) {
       gov.smooth = 0;
+      if (!(avg > budget.frameP95Ms * 1.1)) gov.bad = 0;
       if (!gov.stuck && pixelRatio > PR_MIN + 0.01) {
         const from = pixelRatio;
         setPixelRatio(Math.max(PR_MIN, pixelRatio - (avg > 30 ? 0.2 : 0.1)));
         gov.lastAction = { kind: 'drop', from };
-      } else if (avg > budget.frameP95Ms * 1.1 && ++gov.bad >= 2) {
+      } else if (avg > budget.frameP95Ms * 1.1 && ++gov.bad >= 3) {
         setLowQuality();
       }
     } else if (avg < SMOOTH) {
@@ -238,11 +243,21 @@ export function createEngine(mount) {
   // Compile every material's shader up front (behind the loading screen) so the
   // first frames don't stall. Programs are keyed by render target, so compile
   // against the composer's buffer: that is where the scene is actually drawn.
+  // Hidden objects count too: three skips invisible ones, and the player, Raja,
+  // fireflies etc. are hidden on the home screen, so without this their shaders
+  // compiled the moment you entered the world (a visible stall on phones).
   async function compile() {
+    const shown = [];
+    scene.traverse((o) => { if (!o.visible) { o.visible = true; shown.push(o); } });
     const prev = renderer.getRenderTarget();
     renderer.setRenderTarget(composer.readBuffer);
-    try { await renderer.compileAsync(scene, camera); } catch (e) { console.warn('[PW] precompile skipped:', e); }
+    let pending = null;
+    // compileAsync creates every program synchronously, then waits for the
+    // driver; restore visibility right away so nothing hidden can be drawn.
+    try { pending = renderer.compileAsync(scene, camera); } catch (e) { console.warn('[PW] precompile skipped:', e); }
     renderer.setRenderTarget(prev);
+    for (const o of shown) o.visible = false;
+    try { await pending; } catch (e) { console.warn('[PW] precompile skipped:', e); }
   }
 
   if (params.has('perf')) createPerfOverlay(stats);

@@ -1040,6 +1040,26 @@ body.pw-hud-hidden .pw-hud__toggle, body.pw-hud-hidden .pw-view-btn, body.pw-hud
   .pw-landing .pw-hint__keys { gap: 4px 12px; margin-top: 6px; }
 }
 
+/* ---- phone pass: landscape (short screens). The home screen's content is
+   ~570px tall, so on a sideways phone the name was cut off the top with no way
+   to scroll. Compact it and let it scroll if it still doesn't fit. ---- */
+@media (max-height: 520px) {
+  .pw-root.pw-landing { padding: 12px 16px 16px; overflow-y: auto; justify-content: flex-start; }
+  .pw-landing .pw-landing__inner { margin: auto 0; }
+  .pw-landing .pw-landing__title { font-size: clamp(30px, 7vh + 8px, 44px); }
+  .pw-landing .pw-landing__name { margin-top: 6px; font-size: 15px; }
+  .pw-landing .pw-landing__subtitle { margin-top: 6px; font-size: 14px; line-height: 1.4; max-width: 560px; }
+  .pw-landing .pw-landing__school { margin-top: 2px; font-size: 14px; }
+  .pw-landing .pw-landing__cta { margin-top: 12px; gap: 8px; flex-direction: row; flex-wrap: wrap; justify-content: center; }
+  .pw-landing .pw-btn-enter { padding: 10px 26px; font-size: 17px; }
+  .pw-landing .pw-btn-secondary { padding: 10px 22px; font-size: 15px; }
+  .pw-landing .pw-nav { margin-top: 10px; gap: 6px; }
+  .pw-landing .pw-pill { padding: 7px 12px; font-size: 13px; }
+  .pw-landing .pw-landing__hintwrap { margin-top: 10px; }
+  .pw-landing .pw-landing__hint { padding: 8px 12px; font-size: 12px; line-height: 1.45; }
+  .pw-landing .pw-hint__keys { gap: 4px 12px; margin-top: 4px; }
+}
+
 /* ---- phone pass: top-right buttons stack instead of overlapping ----
    eye (top right), Day to its left, View mode on the row below */
 .pw-touch-active .pw-hud__toggle { right: calc(64px + env(safe-area-inset-right, 0px)); top: calc(14px + env(safe-area-inset-top, 0px)); padding: 9px 14px; }
