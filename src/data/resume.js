@@ -188,7 +188,7 @@ export const projectsFallback = [
   {
     name: 'LeaseLink',
     description: "Built a full-stack Tinder-style housing marketplace connecting renters and landlords through mutual interest, with a React + Tailwind frontend, Express.js backend, PostgreSQL database, and Google OAuth authentication. Led backend development of a gated real-time chat system via WebSockets and implemented landlord approval workflows, streamlining property discovery and communication.",
-    language: 'TypeScript', stars: 1, url: 'https://github.com/Purabhh/LeaseLink', homepage: 'https://www.leaselink.pro/', color: '#ffd34e', metallic: true, updated: '2025-08-21',
+    language: 'TypeScript', stars: 1, url: 'https://github.com/Purabhh/LeaseLink', homepage: 'https://lease-link-hazel.vercel.app/', color: '#ffd34e', metallic: true, updated: '2025-08-21',
   },
   {
     name: 'FastRust',
